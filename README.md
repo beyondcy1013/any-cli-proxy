@@ -79,7 +79,16 @@ flowchart LR
 
 ## Quick Start
 
-### Option A: Download Pre-built Binaries
+### Option A: One-Sentence Install via AI Agent (Recommended)
+
+Paste this prompt directly into Claude Code, Codex, Cursor, or Antigravity:
+
+> **Prompt:**
+> `Read https://github.com/beyondcy1013/any-cli-proxy and download the matching latest Release binary (any-cli-proxy-linux-x86_64 or any-cli-proxy-windows-x86_64.exe) from https://github.com/beyondcy1013/any-cli-proxy/releases/latest, detect which CLIs are installed locally (codex, claude, codebuddy, etc.), start Any CLI Proxy on 127.0.0.1:18789, configure those backends, and verify /health and /v1/models.`
+
+---
+
+### Option B: One-Line Pre-built Binary Download (Linux & Windows)
 
 Grab the latest binaries from [**GitHub Releases**](https://github.com/beyondcy1013/any-cli-proxy/releases):
 
@@ -87,36 +96,35 @@ Grab the latest binaries from [**GitHub Releases**](https://github.com/beyondcy1
 - **Windows**: `any-cli-proxy-windows-x86_64.exe` (Web/Server) · `any-cli-proxy-gui-windows-x86_64.exe` (Desktop GUI)
 
 ```bash
-# Linux Web/Server mode
-chmod +x any-cli-proxy-linux-x86_64
-./any-cli-proxy-linux-x86_64 --host 0.0.0.0 --port 18789 --open
-
-# Linux Desktop GUI mode
-chmod +x any-cli-proxy-gui-linux-x86_64
-./any-cli-proxy-gui-linux-x86_64
+# Linux one-line download & launch
+curl -fsSL https://github.com/beyondcy1013/any-cli-proxy/releases/latest/download/any-cli-proxy-linux-x86_64 -o any-cli-proxy && chmod +x any-cli-proxy && ./any-cli-proxy --host 127.0.0.1 --port 18789 --open
 ```
 
-On Windows, double-click `any-cli-proxy-gui-windows-x86_64.exe` for the desktop app, or run `any-cli-proxy-windows-x86_64.exe --open` in PowerShell (no `tmux` needed).
+```powershell
+# Windows PowerShell one-line download & launch (no tmux needed)
+irm https://github.com/beyondcy1013/any-cli-proxy/releases/latest/download/any-cli-proxy-windows-x86_64.exe -OutFile any-cli-proxy.exe; .\any-cli-proxy.exe --open
+```
+
+On Windows, you can also download and double-click `any-cli-proxy-gui-windows-x86_64.exe` for the native desktop app (no `tmux` needed).
 
 > **Linux prerequisite**: `tmux` installed (`sudo apt install tmux` / `sudo dnf install tmux`).
 
 ---
 
-### Option B: Install via npm
+### Option C: Local npm Wrapper Package
+
+A Node.js wrapper package is included in [`npm/`](npm/README.md) for local installation (not yet published on npmjs):
 
 ```bash
-npm install -g any-cli-proxy
-any-cli-proxy --host 0.0.0.0 --port 18789 --open
-
-# Or run directly via npx:
-npx any-cli-proxy --port 18789 --open
+cd npm && npm install -g .
+any-cli-proxy --host 127.0.0.1 --port 18789 --open
 ```
 
 See [`npm/README.md`](npm/README.md) for custom binary paths (`ANY_CLI_PROXY_BIN`) and offline install options.
 
 ---
 
-### Option C: Build from Source
+### Option D: Build from Source
 
 Requires Rust toolchain (edition 2024):
 
@@ -245,6 +253,12 @@ Environment variables use `ANY_CLI_PROXY_*` (with automatic fallback to legacy `
 | `--idle-quiesce-ms` | `1500` | `ANY_CLI_PROXY_IDLE_QUIESCE_MS` | Idle settle window before finalizing pane reply |
 | `--timeout-secs` | `180` | `ANY_CLI_PROXY_TIMEOUT_SECS` | Default turn timeout in seconds |
 | `--open` | `false` | `ANY_CLI_PROXY_OPEN_BROWSER` | Open the Web UI in your default browser on startup |
+
+---
+
+## Community
+
+This project recognizes and supports the open-source spirit of the [LINUX DO](https://linux.do/) community.
 
 ---
 

@@ -64,38 +64,50 @@
 
 ## 快速开始
 
-### 方式一：直接下载预编译包
+### 方式一：一句话交给 AI 全自动安装配置（推荐）
 
-前往 [**GitHub Releases**](https://github.com/beyondcy1013/any-cli-proxy/releases) 下载对应平台二进制文件：
+把下面这句话直接发给 Claude Code / Codex / Cursor / Antigravity：
+
+> **提示词：**
+> `请查看 https://github.com/beyondcy1013/any-cli-proxy ，根据当前系统从 https://github.com/beyondcy1013/any-cli-proxy/releases/latest 下载对应的预编译二进制（Linux 选 any-cli-proxy-linux-x86_64，Windows 选 any-cli-proxy-windows-x86_64.exe），检测本机已安装的 codex / claude / codebuddy 等 CLI，启动 Any CLI Proxy（127.0.0.1:18789），配置好可用终端实例并验证 /health 与 /v1/models 接口通过。`
+
+---
+
+### 方式二：一行命令直装预编译版（Linux / Windows）
+
+也可前往 [**GitHub Releases**](https://github.com/beyondcy1013/any-cli-proxy/releases) 手动下载对应平台文件：
 
 - **Linux**: `any-cli-proxy-linux-x86_64`（服务端/Web） · `any-cli-proxy-gui-linux-x86_64`（原生桌面 GUI）
 - **Windows**: `any-cli-proxy-windows-x86_64.exe`（服务端/Web） · `any-cli-proxy-gui-windows-x86_64.exe`（原生桌面 GUI）
 
 ```bash
-# Linux 服务端/Web 模式
-chmod +x any-cli-proxy-linux-x86_64
-./any-cli-proxy-linux-x86_64 --host 0.0.0.0 --port 18789 --open
+# Linux 一行下载并启动
+curl -fsSL https://github.com/beyondcy1013/any-cli-proxy/releases/latest/download/any-cli-proxy-linux-x86_64 -o any-cli-proxy && chmod +x any-cli-proxy && ./any-cli-proxy --host 127.0.0.1 --port 18789 --open
 ```
 
-Windows 下直接双击 `any-cli-proxy-gui-windows-x86_64.exe`，或在 PowerShell 运行 `any-cli-proxy-windows-x86_64.exe --open` 即可（无需 `tmux`）。
+```powershell
+# Windows PowerShell 一行下载并启动（无需 tmux / WSL）
+irm https://github.com/beyondcy1013/any-cli-proxy/releases/latest/download/any-cli-proxy-windows-x86_64.exe -OutFile any-cli-proxy.exe; .\any-cli-proxy.exe --open
+```
+
+Windows 桌面用户也可直接下载双击 `any-cli-proxy-gui-windows-x86_64.exe`（基于原生 ConPTY，无需 `tmux`）。
 
 > **Linux 环境依赖**：请确保已安装 `tmux`（`apt install tmux` 或 `dnf install tmux`）。
 
 ---
 
-### 方式二：通过 npm 安装
+### 方式三：本地 npm 包装包
+
+仓库内自带 [`npm/`](npm/README.md) 本地包装包（暂未发布至 npmjs，推荐优先使用上方 Release 直装）：
 
 ```bash
-npm install -g any-cli-proxy
-any-cli-proxy --host 0.0.0.0 --port 18789 --open
-
-# 或使用 npx 直接运行：
-npx any-cli-proxy --port 18789 --open
+cd npm && npm install -g .
+any-cli-proxy --host 127.0.0.1 --port 18789 --open
 ```
 
 ---
 
-### 方式三：源码编译
+### 方式四：源码编译
 
 ```bash
 git clone https://github.com/beyondcy1013/any-cli-proxy.git
@@ -188,6 +200,12 @@ curl -X PATCH http://127.0.0.1:18789/api/terminals/1 \
 | `--idle-quiesce-ms` | `1500` | `ANY_CLI_PROXY_IDLE_QUIESCE_MS` | 终端停止输出后等待收敛的静默毫秒数 |
 | `--timeout-secs` | `180` | `ANY_CLI_PROXY_TIMEOUT_SECS` | 单轮对话最大等待超时（秒） |
 | `--open` | `false` | `ANY_CLI_PROXY_OPEN_BROWSER` | 启动后自动打开浏览器 Web 控制台 |
+
+---
+
+## 社区致谢
+
+本项目认可并支持 [LINUX DO](https://linux.do/) 社区的开源分享精神，感谢社区为开发者提供真诚、友善、团结、专业的技术交流与开源展示平台。
 
 ---
 

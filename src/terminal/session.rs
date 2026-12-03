@@ -47,6 +47,8 @@ pub struct ConversationState {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StoredSessionMeta {
+    #[serde(default)]
+    pub index: u64,
     pub id: String,
     pub name: String,
     pub model_alias: String,
@@ -131,8 +133,9 @@ impl TerminalOutputBacklog {
 }
 
 pub struct TerminalSession {
+    pub index: u64,
     pub id: String,
-    pub name: String,
+    name: RwLock<String>,
     pub model_alias: String,
     pub cwd: PathBuf,
     pub startup_command: Option<String>,
@@ -195,8 +198,9 @@ impl TerminalSession {
         };
 
         let session = Arc::new(Self {
+            index: meta.index,
             id: meta.id,
-            name: meta.name,
+            name: RwLock::new(meta.name),
             model_alias: meta.model_alias,
             cwd: meta.cwd,
             startup_command: meta.startup_command.clone(),
@@ -292,10 +296,24 @@ impl TerminalSession {
             .ok();
     }
 
+    pub fn name(&self) -> String {
+        self.name
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn set_name(&self, new_name: String) {
+        if let Ok(mut guard) = self.name.write() {
+            *guard = new_name;
+        }
+    }
+
     pub fn to_meta(&self) -> StoredSessionMeta {
         StoredSessionMeta {
+            index: self.index,
             id: self.id.clone(),
-            name: self.name.clone(),
+            name: self.name(),
             model_alias: self.model_alias.clone(),
             cwd: self.cwd.clone(),
             startup_command: self.startup_command.clone(),
@@ -444,6 +462,19 @@ impl TerminalSession {
             .lock()
             .map(|b| b.chunks_after(seq))
             .unwrap_or_default()
+    }
+
+    pub fn plain_chunks_after(&self, seq: u64) -> (u64, String) {
+        let chunks = self.chunks_after(seq);
+        let mut latest_seq = seq;
+        let mut out = String::new();
+        for chunk in chunks {
+            if chunk.seq > latest_seq {
+                latest_seq = chunk.seq;
+            }
+            out.push_str(&strip_ansi_escape_sequences(&chunk.bytes));
+        }
+        (latest_seq, out)
     }
 
     pub fn detach_client(&self) {

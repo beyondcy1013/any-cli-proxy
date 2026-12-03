@@ -1,0 +1,22 @@
+[Unit]
+Description=Any CLI Proxy - CLI Agent LLM API Proxy
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/any-cli-proxy
+Environment="RUST_LOG=info,tower_http=warn"
+# Optional: pluggable local account rotator integration when an agent reports quota exhaustion
+# Environment="ACCOUNT_ROTATOR_ADDR=127.0.0.1:11111"
+# Environment="ACCOUNT_ROTATOR_TOKEN_FILE=/path/to/rotator-local-api-token"
+ExecStart=/opt/any-cli-proxy/any-cli-proxy --host 0.0.0.0 --port 18789 --data-dir /var/lib/any-cli-proxy --idle-quiesce-ms 1200
+KillMode=process
+Restart=always
+RestartSec=3
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=any-cli-proxy
+
+[Install]
+WantedBy=multi-user.target

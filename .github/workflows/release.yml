@@ -29,8 +29,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         run: |
           mkdir -p dist
-          cp target/release/gemini-proxy dist/gemini-proxy-linux-x86_64
-          cp target/release/gemini-proxy-gui dist/gemini-proxy-gui-linux-x86_64
+          cp target/release/any-cli-proxy dist/any-cli-proxy-linux-x86_64
+          cp target/release/any-cli-proxy-gui dist/any-cli-proxy-gui-linux-x86_64
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:
@@ -52,8 +52,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p dist
-          cp target/release/gemini-proxy.exe dist/gemini-proxy-windows-x86_64.exe
-          cp target/release/gemini-proxy-gui.exe dist/gemini-proxy-gui-windows-x86_64.exe
+          cp target/release/any-cli-proxy.exe dist/any-cli-proxy-windows-x86_64.exe
+          cp target/release/any-cli-proxy-gui.exe dist/any-cli-proxy-gui-windows-x86_64.exe
       - uses: actions/upload-artifact@v4
         if: startsWith(github.ref, 'refs/tags/v')
         with:

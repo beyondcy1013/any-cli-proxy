@@ -14,12 +14,15 @@ use subtle::ConstantTimeEq;
 
 use crate::terminal::session::AgentKind;
 
+pub const DEFAULT_DEMO_API_KEY: &str = "gp-demo-key";
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApiKeyPolicy {
     #[serde(default)]
     pub id: String,
     #[serde(default = "default_key_name")]
     pub name: String,
+    #[serde(default)]
     pub key: String,
     #[serde(default = "default_wildcard_models")]
     pub allowed_models: Vec<String>,
@@ -44,9 +47,15 @@ enum ApiKeyEntry {
 pub struct ModelSpec {
     pub id: String,
     #[serde(default)]
+    pub upstream_provider: Option<String>,
+    #[serde(default)]
     pub agent_kind: AgentKind,
     #[serde(default)]
     pub upstream_model: Option<String>,
+    #[serde(default)]
+    pub switch_model_command: Option<String>,
+    #[serde(default)]
+    pub aliases: Vec<String>,
     pub launch_command: String,
     #[serde(default = "default_model_cwd")]
     pub cwd: PathBuf,
@@ -105,6 +114,10 @@ struct PersistedConfigFile {
     idle_quiesce_ms: u64,
     #[serde(default)]
     default_session_id: Option<String>,
+    #[serde(default)]
+    terminal_api_listen: Option<String>,
+    #[serde(default)]
+    terminal_api_require_auth: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +127,8 @@ struct NormalizedConfigFile {
     request_timeout_secs: u64,
     idle_quiesce_ms: u64,
     default_session_id: Option<String>,
+    terminal_api_listen: Option<String>,
+    terminal_api_require_auth: bool,
 }
 
 fn default_timeout_secs() -> u64 {
@@ -126,6 +141,8 @@ fn default_idle_quiesce_ms() -> u64 {
 
 pub struct AppConfig {
     pub listen_addr: SocketAddr,
+    pub terminal_api_listen_addr: Option<SocketAddr>,
+    pub terminal_api_require_auth: bool,
     pub data_dir: PathBuf,
     pub config_path: PathBuf,
     api_keys: RwLock<Vec<ApiKeyPolicy>>,
@@ -140,6 +157,8 @@ pub struct AppConfig {
 struct CliOverrides {
     host: Option<String>,
     port: Option<u16>,
+    terminal_api_listen: Option<String>,
+    terminal_api_require_auth: Option<bool>,
     api_key: Option<String>,
     data_dir: Option<PathBuf>,
     config_path: Option<PathBuf>,
@@ -148,20 +167,33 @@ struct CliOverrides {
     open_browser: bool,
 }
 
+fn env_var_compat(primary: &str, legacy: &str) -> Option<String> {
+    std::env::var(primary)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var(legacy).ok().filter(|v| !v.trim().is_empty()))
+}
+
+fn env_var_os_compat(primary: &str, legacy: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(primary)
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var_os(legacy).filter(|v| !v.is_empty()))
+}
+
 impl AppConfig {
     pub fn load() -> Result<Self> {
         let cli = parse_cli_args()?;
 
         let data_dir = cli
             .data_dir
-            .or_else(|| std::env::var_os("GEMINI_PROXY_DATA_DIR").map(PathBuf::from))
+            .or_else(|| env_var_os_compat("ANY_CLI_PROXY_DATA_DIR", "GEMINI_PROXY_DATA_DIR").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("data"));
         fs::create_dir_all(&data_dir)
             .with_context(|| format!("failed to create data directory {}", data_dir.display()))?;
 
         let config_path = cli
             .config_path
-            .or_else(|| std::env::var_os("GEMINI_PROXY_CONFIG").map(PathBuf::from))
+            .or_else(|| env_var_os_compat("ANY_CLI_PROXY_CONFIG", "GEMINI_PROXY_CONFIG").map(PathBuf::from))
             .unwrap_or_else(|| data_dir.join("config.json"));
 
         let persisted = if config_path.is_file() {
@@ -176,6 +208,8 @@ impl AppConfig {
                 request_timeout_secs: default_timeout_secs(),
                 idle_quiesce_ms: default_idle_quiesce_ms(),
                 default_session_id: None,
+                terminal_api_listen: None,
+                terminal_api_require_auth: false,
             }
         };
 
@@ -212,8 +246,7 @@ impl AppConfig {
             })
             .collect();
 
-        let env_api_key = std::env::var("GEMINI_PROXY_API_KEY")
-            .ok()
+        let env_api_key = env_var_compat("ANY_CLI_PROXY_API_KEY", "GEMINI_PROXY_API_KEY")
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty());
 
@@ -236,21 +269,14 @@ impl AppConfig {
         }
 
         if policies.is_empty() {
-            let key = generate_api_key();
-            policies.push(ApiKeyPolicy {
-                id: derive_key_id(&key),
-                name: "default".to_string(),
-                key,
-                allowed_models: default_wildcard_models(),
-            });
+            policies.push(default_demo_policy());
             should_save = true;
         }
 
         let request_timeout_secs = cli
             .request_timeout_secs
             .or_else(|| {
-                std::env::var("GEMINI_PROXY_TIMEOUT_SECS")
-                    .ok()
+                env_var_compat("ANY_CLI_PROXY_TIMEOUT_SECS", "GEMINI_PROXY_TIMEOUT_SECS")
                     .and_then(|v| v.parse().ok())
             })
             .unwrap_or(persisted.request_timeout_secs)
@@ -259,8 +285,7 @@ impl AppConfig {
         let idle_quiesce_ms = cli
             .idle_quiesce_ms
             .or_else(|| {
-                std::env::var("GEMINI_PROXY_IDLE_QUIESCE_MS")
-                    .ok()
+                env_var_compat("ANY_CLI_PROXY_IDLE_QUIESCE_MS", "GEMINI_PROXY_IDLE_QUIESCE_MS")
                     .and_then(|v| v.parse().ok())
             })
             .unwrap_or(persisted.idle_quiesce_ms)
@@ -268,9 +293,43 @@ impl AppConfig {
 
         let mut models = persisted.models;
         for m in &mut models {
-            m.max_sessions = m.max_sessions.max(1);
-            m.idle_ttl_secs = m.idle_ttl_secs.max(30);
+            normalize_model_spec(m);
         }
+
+        let terminal_api_listen_raw = cli
+            .terminal_api_listen
+            .or_else(|| {
+                env_var_compat(
+                    "ANY_CLI_PROXY_TERMINAL_API_LISTEN",
+                    "GEMINI_PROXY_TERMINAL_API_LISTEN",
+                )
+            })
+            .or_else(|| persisted.terminal_api_listen.clone())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        let terminal_api_listen_addr = terminal_api_listen_raw
+            .as_deref()
+            .map(|raw| {
+                raw.parse::<SocketAddr>().with_context(|| {
+                    format!("invalid terminal_api_listen address {raw}")
+                })
+            })
+            .transpose()?;
+
+        let env_terminal_auth = env_var_compat(
+            "ANY_CLI_PROXY_TERMINAL_API_AUTH",
+            "GEMINI_PROXY_TERMINAL_API_AUTH",
+        )
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
+
+        let terminal_api_require_auth = cli
+            .terminal_api_require_auth
+            .or(env_terminal_auth)
+            .unwrap_or(persisted.terminal_api_require_auth);
 
         if should_save {
             save_normalized_config(
@@ -281,24 +340,21 @@ impl AppConfig {
                     request_timeout_secs,
                     idle_quiesce_ms,
                     default_session_id: persisted.default_session_id.clone(),
+                    terminal_api_listen: terminal_api_listen_addr.map(|a| a.to_string()),
+                    terminal_api_require_auth,
                 },
             )?;
         }
 
         let host = cli
             .host
-            .or_else(|| {
-                std::env::var("GEMINI_PROXY_HOST")
-                    .ok()
-                    .filter(|v| !v.trim().is_empty())
-            })
+            .or_else(|| env_var_compat("ANY_CLI_PROXY_HOST", "GEMINI_PROXY_HOST"))
             .unwrap_or_else(|| "0.0.0.0".to_string());
 
         let port = cli
             .port
             .or_else(|| {
-                std::env::var("GEMINI_PROXY_PORT")
-                    .ok()
+                env_var_compat("ANY_CLI_PROXY_PORT", "GEMINI_PROXY_PORT")
                     .and_then(|v| v.parse().ok())
             })
             .unwrap_or(8787);
@@ -309,8 +365,7 @@ impl AppConfig {
 
         let open_browser = cli.open_browser
             || matches!(
-                std::env::var("GEMINI_PROXY_OPEN_BROWSER")
-                    .ok()
+                env_var_compat("ANY_CLI_PROXY_OPEN_BROWSER", "GEMINI_PROXY_OPEN_BROWSER")
                     .as_deref()
                     .map(str::trim),
                 Some("1" | "true" | "yes")
@@ -318,6 +373,8 @@ impl AppConfig {
 
         Ok(Self {
             listen_addr,
+            terminal_api_listen_addr,
+            terminal_api_require_auth,
             data_dir,
             config_path,
             api_keys: RwLock::new(policies),
@@ -355,6 +412,25 @@ impl AppConfig {
         self.api_keys.read().map(|g| g.len()).unwrap_or(0)
     }
 
+    pub fn list_api_keys(&self) -> Vec<serde_json::Value> {
+        self.api_keys
+            .read()
+            .map(|g| {
+                g.iter()
+                    .map(|p| {
+                        serde_json::json!({
+                            "id": p.id,
+                            "name": p.name,
+                            "key": p.key,
+                            "key_masked": mask_key(&p.key),
+                            "allowed_models": p.allowed_models,
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn api_key_summaries(&self) -> Vec<serde_json::Value> {
         self.api_keys
             .read()
@@ -382,24 +458,42 @@ impl AppConfig {
 
     pub fn find_model(&self, id: &str) -> Option<ModelSpec> {
         let target = id.trim();
-        self.models
-            .read()
-            .ok()?
+        if target.is_empty() {
+            return None;
+        }
+        let guard = self.models.read().ok()?;
+        guard
             .iter()
             .find(|m| m.id == target)
+            .or_else(|| guard.iter().find(|m| m.aliases.iter().any(|a| a == target)))
+            .or_else(|| {
+                guard
+                    .iter()
+                    .find(|m| m.upstream_model.as_deref() == Some(target))
+            })
+            .or_else(|| guard.iter().find(|m| m.id.eq_ignore_ascii_case(target)))
+            .or_else(|| {
+                guard
+                    .iter()
+                    .find(|m| m.aliases.iter().any(|a| a.eq_ignore_ascii_case(target)))
+            })
+            .or_else(|| {
+                guard.iter().find(|m| {
+                    m.upstream_model
+                        .as_deref()
+                        .is_some_and(|u| u.eq_ignore_ascii_case(target))
+                })
+            })
             .cloned()
     }
 
     pub fn upsert_model(&self, mut spec: ModelSpec) -> Result<ModelSpec> {
-        spec.id = spec.id.trim().to_string();
+        normalize_model_spec(&mut spec);
         anyhow::ensure!(!spec.id.is_empty(), "model id must not be empty");
-        spec.launch_command = spec.launch_command.trim().to_string();
         anyhow::ensure!(
             !spec.launch_command.is_empty(),
             "launch_command must not be empty"
         );
-        spec.max_sessions = spec.max_sessions.max(1);
-        spec.idle_ttl_secs = spec.idle_ttl_secs.max(30);
 
         {
             let mut guard = self
@@ -434,12 +528,17 @@ impl AppConfig {
 
     pub fn upsert_api_key_policy(&self, mut policy: ApiKeyPolicy) -> Result<ApiKeyPolicy> {
         policy.key = policy.key.trim().to_string();
-        anyhow::ensure!(!policy.key.is_empty(), "api key must not be empty");
+        if policy.key.is_empty() {
+            policy.key = generate_api_key();
+        }
         if policy.id.trim().is_empty() {
             policy.id = derive_key_id(&policy.key);
         }
         if policy.name.trim().is_empty() {
             policy.name = policy.id.clone();
+        }
+        if policy.allowed_models.is_empty() {
+            policy.allowed_models = default_wildcard_models();
         }
         {
             let mut guard = self
@@ -454,6 +553,27 @@ impl AppConfig {
         }
         self.persist()?;
         Ok(policy)
+    }
+
+    pub fn delete_api_key_policy(&self, id: &str) -> Result<bool> {
+        let removed = {
+            let mut guard = self
+                .api_keys
+                .write()
+                .map_err(|_| anyhow::anyhow!("api_keys lock poisoned"))?;
+            let exists = guard.iter().any(|p| p.id == id);
+            if !exists {
+                return Ok(false);
+            }
+            anyhow::ensure!(guard.len() > 1, "cannot delete the last API key");
+            let before = guard.len();
+            guard.retain(|p| p.id != id);
+            guard.len() < before
+        };
+        if removed {
+            self.persist()?;
+        }
+        Ok(removed)
     }
 
     fn persist(&self) -> Result<()> {
@@ -475,8 +595,71 @@ impl AppConfig {
                 request_timeout_secs: self.request_timeout_secs,
                 idle_quiesce_ms: self.idle_quiesce_ms,
                 default_session_id: self.default_session_id.clone(),
+                terminal_api_listen: self.terminal_api_listen_addr.map(|a| a.to_string()),
+                terminal_api_require_auth: self.terminal_api_require_auth,
             },
         )
+    }
+}
+
+pub fn normalize_model_spec(spec: &mut ModelSpec) {
+    spec.id = spec.id.trim().to_string();
+    spec.launch_command = spec.launch_command.trim().to_string();
+    spec.upstream_provider = spec
+        .upstream_provider
+        .take()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
+    spec.upstream_model = spec
+        .upstream_model
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    spec.switch_model_command = spec
+        .switch_model_command
+        .take()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if spec.upstream_model.is_none() {
+        spec.upstream_model = spec
+            .switch_model_command
+            .as_deref()
+            .and_then(infer_model_from_switch_command);
+    }
+
+    let mut deduped_aliases = Vec::with_capacity(spec.aliases.len());
+    for raw in spec.aliases.drain(..) {
+        let trimmed = raw.trim().to_string();
+        if !trimmed.is_empty() && trimmed != spec.id && !deduped_aliases.contains(&trimmed) {
+            deduped_aliases.push(trimmed);
+        }
+    }
+    spec.aliases = deduped_aliases;
+    spec.max_sessions = spec.max_sessions.max(1);
+    spec.idle_ttl_secs = spec.idle_ttl_secs.max(30);
+}
+
+pub fn infer_model_from_switch_command(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim();
+    let rest = trimmed
+        .strip_prefix("/model ")
+        .or_else(|| trimmed.strip_prefix("/MODEL "))
+        .or_else(|| trimmed.strip_prefix("/m "))
+        .or_else(|| trimmed.strip_prefix("/M "))?
+        .trim();
+    let token = rest.split_whitespace().next()?.trim();
+    if token.is_empty() || token.contains("{model}") {
+        return None;
+    }
+    Some(token.to_string())
+}
+
+pub fn default_demo_policy() -> ApiKeyPolicy {
+    ApiKeyPolicy {
+        id: derive_key_id(DEFAULT_DEMO_API_KEY),
+        name: "demo".to_string(),
+        key: DEFAULT_DEMO_API_KEY.to_string(),
+        allowed_models: default_wildcard_models(),
     }
 }
 
@@ -568,6 +751,15 @@ fn parse_cli_args() -> Result<CliOverrides> {
                 let val = args.next().context("--port requires a value")?;
                 out.port = Some(val.parse().context("--port must be a u16")?);
             }
+            "--terminal-api-listen" => {
+                out.terminal_api_listen = Some(
+                    args.next()
+                        .context("--terminal-api-listen requires a value (HOST:PORT)")?,
+                );
+            }
+            "--terminal-api-auth" => {
+                out.terminal_api_require_auth = Some(true);
+            }
             "--api-key" => {
                 out.api_key = Some(args.next().context("--api-key requires a value")?);
             }
@@ -594,10 +786,12 @@ fn parse_cli_args() -> Result<CliOverrides> {
             }
             "--help" | "-h" => {
                 println!(
-                    "gemini-proxy\n\n\
+                    "any-cli-proxy\n\n\
                      Options:\n\
                        --host <HOST>                 Bind host (default 0.0.0.0)\n\
                        --port <PORT>                 Bind port (default 8787)\n\
+                       --terminal-api-listen <ADDR>  Optional dedicated listen addr for /api/terminals (HOST:PORT)\n\
+                       --terminal-api-auth           Require API key on /api/terminals endpoints\n\
                        --api-key <KEY>               API key for /v1/* endpoints\n\
                        --data-dir <DIR>              Data directory (default ./data)\n\
                        --config <FILE>               Config JSON path\n\
@@ -660,5 +854,157 @@ mod tests {
         assert!(auth_admin.can_access_model("model-b"));
 
         assert!(authenticate_against_policies(&policies, "gp-wrong").is_none());
+    }
+
+    #[test]
+    fn infers_upstream_model_and_deserializes_legacy_model_spec() {
+        assert_eq!(
+            infer_model_from_switch_command("/model gpt-5.6-sol").as_deref(),
+            Some("gpt-5.6-sol")
+        );
+        assert_eq!(
+            infer_model_from_switch_command("  /MODEL   claude-sonnet-4-6  ").as_deref(),
+            Some("claude-sonnet-4-6")
+        );
+        assert_eq!(infer_model_from_switch_command("/model {model}"), None);
+
+        let legacy_json = r#"{"id":"legacy","launch_command":"codex"}"#;
+        let parsed: ModelSpec = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.id, "legacy");
+        assert!(parsed.switch_model_command.is_none());
+
+        let modern_json = r#"{"id":"gpt-5.6","agent_kind":"codex","launch_command":"codex","switch_model_command":"/model gpt-5.6-sol"}"#;
+        let parsed_modern: ModelSpec = serde_json::from_str(modern_json).unwrap();
+        assert_eq!(
+            parsed_modern.switch_model_command.as_deref(),
+            Some("/model gpt-5.6-sol")
+        );
+    }
+
+    #[test]
+    fn normalizes_provider_aliases_and_matches_by_alias() {
+        let mut spec: ModelSpec = serde_json::from_str(
+            r#"{
+                "id": " gpt-5.6 ",
+                "upstream_provider": " OpenAI ",
+                "agent_kind": "codex",
+                "launch_command": " codex ",
+                "switch_model_command": "/model gpt-5.6-sol",
+                "aliases": [" gpt-5.6-pro ", "gpt-5.6", "", "gpt-5.6-pro", "gpt-4o"]
+            }"#,
+        )
+        .unwrap();
+        normalize_model_spec(&mut spec);
+        assert_eq!(spec.id, "gpt-5.6");
+        assert_eq!(spec.upstream_provider.as_deref(), Some("openai"));
+        assert_eq!(spec.upstream_model.as_deref(), Some("gpt-5.6-sol"));
+        assert_eq!(
+            spec.aliases,
+            vec!["gpt-5.6-pro".to_string(), "gpt-4o".to_string()]
+        );
+        assert!(spec.aliases.iter().any(|a| a == "gpt-5.6-pro"));
+    }
+
+    #[test]
+    fn seeds_demo_key_and_supports_list_and_delete_guard() {
+        let demo = default_demo_policy();
+        assert_eq!(demo.name, "demo");
+        assert_eq!(demo.key, DEFAULT_DEMO_API_KEY);
+        assert_eq!(demo.allowed_models, vec!["*".to_string()]);
+
+        let temp_path = std::env::temp_dir().join(format!(
+            "gemini_proxy_cfg_test_{}.json",
+            std::process::id()
+        ));
+        let _ = fs::remove_file(&temp_path);
+        let cfg = AppConfig {
+            listen_addr: "127.0.0.1:18789".parse().unwrap(),
+            terminal_api_listen_addr: None,
+            terminal_api_require_auth: false,
+            config_path: temp_path.clone(),
+            data_dir: std::env::temp_dir(),
+            api_keys: RwLock::new(vec![demo.clone()]),
+            models: RwLock::new(Vec::new()),
+            request_timeout_secs: 180,
+            idle_quiesce_ms: 1200,
+            default_session_id: None,
+            open_browser: false,
+        };
+        assert_eq!(cfg.list_api_keys().len(), 1);
+        assert!(cfg.delete_api_key_policy(&demo.id).is_err());
+
+        let added = cfg
+            .upsert_api_key_policy(ApiKeyPolicy {
+                id: String::new(),
+                name: "extra".into(),
+                key: String::new(),
+                allowed_models: vec!["*".into()],
+            })
+            .unwrap();
+        assert!(added.key.starts_with("gp-"));
+        assert_eq!(cfg.list_api_keys().len(), 2);
+        assert!(cfg.delete_api_key_policy(&added.id).unwrap());
+        assert_eq!(cfg.list_api_keys().len(), 1);
+        let _ = fs::remove_file(&temp_path);
+    }
+
+    #[test]
+    fn find_model_matches_id_alias_upstream_and_case_insensitive() {
+        let mut gpt = ModelSpec {
+            id: "gpt-5.6".into(),
+            aliases: vec!["gpt-5.6-pro".into()],
+            upstream_provider: Some("openai".into()),
+            agent_kind: AgentKind::Codex,
+            upstream_model: Some("gpt-5.6-sol".into()),
+            switch_model_command: Some("/model gpt-5.6-sol".into()),
+            launch_command: "codex".into(),
+            cwd: std::env::temp_dir(),
+            use_markers: false,
+            startup_settle_ms: 1500,
+            max_sessions: 4,
+            idle_ttl_secs: 1800,
+        };
+        normalize_model_spec(&mut gpt);
+
+        let temp_path = std::env::temp_dir().join(format!(
+            "gemini_proxy_find_model_test_{}.json",
+            std::process::id()
+        ));
+        let cfg = AppConfig {
+            listen_addr: "127.0.0.1:18789".parse().unwrap(),
+            terminal_api_listen_addr: None,
+            terminal_api_require_auth: false,
+            config_path: temp_path,
+            data_dir: std::env::temp_dir(),
+            api_keys: RwLock::new(vec![default_demo_policy()]),
+            models: RwLock::new(vec![gpt]),
+            request_timeout_secs: 180,
+            idle_quiesce_ms: 1200,
+            default_session_id: None,
+            open_browser: false,
+        };
+
+        assert_eq!(cfg.find_model("gpt-5.6").unwrap().id, "gpt-5.6");
+        assert_eq!(cfg.find_model("gpt-5.6-pro").unwrap().id, "gpt-5.6");
+        assert_eq!(cfg.find_model("gpt-5.6-sol").unwrap().id, "gpt-5.6");
+        assert_eq!(cfg.find_model("GPT-5.6-SOL").unwrap().id, "gpt-5.6");
+        assert!(cfg.find_model("nonexistent-model").is_none());
+
+        let exact_sol = ModelSpec {
+            id: "gpt-5.6-sol".into(),
+            aliases: Vec::new(),
+            upstream_provider: Some("openai".into()),
+            agent_kind: AgentKind::Codex,
+            upstream_model: Some("gpt-5.6-sol".into()),
+            switch_model_command: None,
+            launch_command: "codex".into(),
+            cwd: std::env::temp_dir(),
+            use_markers: false,
+            startup_settle_ms: 1500,
+            max_sessions: 2,
+            idle_ttl_secs: 1800,
+        };
+        cfg.models.write().unwrap().push(exact_sol);
+        assert_eq!(cfg.find_model("gpt-5.6-sol").unwrap().id, "gpt-5.6-sol");
     }
 }

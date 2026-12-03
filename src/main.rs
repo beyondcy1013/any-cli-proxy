@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use anyhow::Result;
-use gemini_proxy::{
+use any_cli_proxy::{
     config::AppConfig, local_browser_url, open_in_browser, run_server_with_state,
     terminal::manager::TerminalManager,
 };

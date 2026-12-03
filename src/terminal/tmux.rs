@@ -29,16 +29,16 @@ const TMUX_SMALL_OUTPUT_LIMIT: usize = 64 * 1024;
 #[cfg(not(windows))]
 const TMUX_SNAPSHOT_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
 #[cfg(not(windows))]
-const PASTE_BUFFER_NAME: &str = "gproxy_in";
+const PASTE_BUFFER_NAME: &str = "acp_in";
 #[cfg(not(windows))]
 const PASTE_ENTER_SETTLE: Duration = Duration::from_millis(80);
 
 pub fn tmux_socket_name(session_id: &str) -> String {
-    format!("gproxy_{session_id}")
+    format!("acp_{session_id}")
 }
 
 pub fn tmux_session_name(session_id: &str) -> String {
-    format!("gproxy_{session_id}")
+    format!("acp_{session_id}")
 }
 
 /// Normalizes multi-line text for bracketed paste into raw-mode TUI agents:
@@ -480,8 +480,8 @@ mod tests {
 
     #[test]
     fn socket_and_session_names_are_isolated() {
-        assert_eq!(tmux_socket_name("abc"), "gproxy_abc");
-        assert_eq!(tmux_session_name("abc"), "gproxy_abc");
+        assert_eq!(tmux_socket_name("abc"), "acp_abc");
+        assert_eq!(tmux_session_name("abc"), "acp_abc");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>geminiProxy — tmux Agent LLM API Gateway</title>
+  <title>Any CLI Proxy — CLI Agent LLM API Gateway</title>
   <link rel="stylesheet" href="/vendor/xterm.css" />
   <link rel="stylesheet" href="/style.css" />
 </head>
@@ -11,74 +11,192 @@
   <div class="layout">
     <aside class="sidebar">
       <div class="brand">
-        <div class="brand-title">geminiProxy</div>
-        <div class="brand-sub">tmux Agent → OpenAI LLM API</div>
+        <div class="brand-title">Any CLI Proxy</div>
+        <div class="brand-sub">tmux / ConPTY Agent → OpenAI LLM API</div>
       </div>
 
       <section class="panel">
         <div class="panel-header">
-          <span>终端会话 (tmux)</span>
-          <button id="btn-new-session" class="btn btn-primary btn-sm">+ 新建会话</button>
+          <span>模型映射与智能体配置</span>
+          <button id="btn-new-model" class="btn btn-primary btn-sm">+ 添加模型</button>
         </div>
-        <div id="session-list" class="session-list">
-          <div class="empty-hint">暂无会话，点击右上角新建</div>
+        <div id="model-list" class="model-list">
+          <div class="empty-hint">暂无配置模型，点击右上角添加</div>
         </div>
       </section>
 
       <section class="panel">
         <div class="panel-header">
-          <span>API 代理测试</span>
+          <span>终端会话</span>
+          <button id="btn-new-session" class="btn btn-sm" title="仅排查或手工操作时使用">手动新建</button>
         </div>
-        <div class="api-info" id="api-info">加载中...</div>
-        <form id="api-test-form" class="stack-form">
-          <label>
-            <span>API Key (Bearer)</span>
-            <input id="api-key-input" type="password" placeholder="gp-..." autocomplete="off" />
-          </label>
-          <label>
-            <span>Model Alias</span>
-            <input id="api-model-input" type="text" placeholder="留空默认当前会话 model_alias" />
-          </label>
-          <label>
-            <span>Prompt</span>
-            <textarea id="api-prompt-input" rows="3" placeholder="输入要发给 tmux Agent 的测试消息..."></textarea>
-          </label>
-          <div class="row-actions">
-            <label class="checkbox-inline">
-              <input id="api-stream-checkbox" type="checkbox" />
-              <span>Stream SSE</span>
-            </label>
-            <button type="submit" class="btn btn-primary btn-sm" id="btn-send-api">发送请求</button>
-          </div>
-        </form>
-        <pre id="api-test-output" class="api-output">等待调用...</pre>
+        <div class="panel-hint">配置好模型后，收到 API 请求会自动新建并管理终端；仅手工调试时需“手动新建”。</div>
+        <div id="session-list" class="session-list">
+          <div class="empty-hint">暂无运行中终端（收到已配置模型的请求后会自动拉起）</div>
+        </div>
       </section>
     </aside>
 
     <main class="main-pane">
-      <header class="toolbar">
-        <div class="toolbar-title">
-          <span id="active-session-title">未选择终端会话</span>
-          <span id="active-session-meta" class="meta-pill"></span>
+      <nav class="main-tabs">
+        <button type="button" id="tab-btn-terminal" class="tab-btn active">实时终端</button>
+        <button type="button" id="tab-btn-keys" class="tab-btn">API Key 与对外接入</button>
+        <button type="button" id="tab-btn-diagnostics" class="tab-btn">诊断测试</button>
+      </nav>
+
+      <section id="tab-pane-terminal" class="tab-pane">
+        <header class="toolbar">
+          <div class="toolbar-title">
+            <span id="active-session-title">未选择终端会话</span>
+            <span id="active-session-meta" class="meta-pill"></span>
+          </div>
+          <div class="toolbar-actions">
+            <button id="btn-send-enter" class="btn btn-sm" disabled>发送 Enter</button>
+            <button id="btn-snapshot" class="btn btn-sm" disabled>抓取文本快照</button>
+            <button id="btn-delete-session" class="btn btn-danger btn-sm" disabled>销毁会话</button>
+          </div>
+        </header>
+        <div id="terminal-container" class="terminal-container">
+          <div class="terminal-placeholder">请选择左侧终端会话，或到「诊断测试」发一条请求自动拉起</div>
         </div>
-        <div class="toolbar-actions">
-          <button id="btn-send-enter" class="btn btn-sm" disabled>发送 Enter</button>
-          <button id="btn-snapshot" class="btn btn-sm" disabled>抓取文本快照</button>
-          <button id="btn-delete-session" class="btn btn-danger btn-sm" disabled>销毁会话</button>
+      </section>
+
+      <section id="tab-pane-keys" class="tab-pane hidden">
+        <div class="diag-container">
+          <div class="diag-card">
+            <div class="panel-header">
+              <span>对外服务接入地址（供 Cursor / Open WebUI / Cherry Studio / sub2api 使用）</span>
+              <div class="diag-actions">
+                <button type="button" id="btn-copy-base-url" class="btn btn-primary btn-sm">复制 Base URL</button>
+              </div>
+            </div>
+            <div class="endpoint-grid">
+              <div class="endpoint-row">
+                <span class="endpoint-label">OpenAI Base URL</span>
+                <code id="keys-base-url">-</code>
+              </div>
+              <div class="endpoint-row">
+                <span class="endpoint-label">Chat Completions</span>
+                <code id="keys-chat-url">-</code>
+              </div>
+              <div class="endpoint-row">
+                <span class="endpoint-label">Responses API</span>
+                <code id="keys-responses-url">-</code>
+              </div>
+              <div class="endpoint-row">
+                <span class="endpoint-label">配置文件路径</span>
+                <code id="keys-config-path">-</code>
+              </div>
+            </div>
+            <div class="panel-header">
+              <span>一键接入示例（curl）</span>
+              <div class="diag-actions">
+                <button type="button" id="btn-toggle-snippet-key" class="btn btn-sm">显示明文 Key</button>
+                <button type="button" id="btn-copy-snippet" class="btn btn-sm">复制 curl 示例</button>
+              </div>
+            </div>
+            <pre id="client-snippet-output" class="code-snippet">加载中...</pre>
+          </div>
+
+          <div class="diag-card">
+            <div class="panel-header">
+              <span>API Key 管理列表</span>
+              <button type="button" id="btn-open-new-key" class="btn btn-primary btn-sm">+ 新增 API Key</button>
+            </div>
+            <div class="panel-hint">所有外部客户端调用 /v1/* 接口都必须携带这里的 API Key；支持按 Key 隔离允许访问的模型范围与对话上下文。</div>
+            <div id="api-key-list" class="key-list">
+              <div class="empty-hint">加载中...</div>
+            </div>
+          </div>
         </div>
-      </header>
-      <div id="terminal-container" class="terminal-container">
-        <div class="terminal-placeholder">请选择或创建一个 tmux 终端会话</div>
-      </div>
+      </section>
+
+      <section id="tab-pane-diagnostics" class="tab-pane hidden">
+        <div class="diag-chat-shell">
+          <div class="diag-topbar">
+            <div class="grid-3-diag">
+              <label class="topbar-field">
+                <span>目标模型名 / 别名</span>
+                <input id="api-model-input" type="text" list="configured-models-datalist" placeholder="例如: gpt-5.6" />
+                <datalist id="configured-models-datalist"></datalist>
+              </label>
+              <label class="topbar-field">
+                <span>API Key</span>
+                <div class="key-select-row">
+                  <select id="api-key-select"></select>
+                  <button type="button" id="btn-copy-key" class="btn btn-sm">复制</button>
+                  <button type="button" id="btn-add-key" class="btn btn-sm">+ 新增</button>
+                </div>
+                <input id="api-key-custom-input" type="password" class="hidden" placeholder="手动输入自定义 API Key..." autocomplete="off" />
+              </label>
+              <label class="topbar-field">
+                <span>请求接口</span>
+                <select id="diag-endpoint">
+                  <option value="/v1/chat/completions">/v1/chat/completions</option>
+                  <option value="/v1/responses">/v1/responses</option>
+                </select>
+              </label>
+            </div>
+            <div class="diag-topbar-meta">
+              <div class="diag-actions">
+                <label class="checkbox-inline">
+                  <input id="api-stream-checkbox" type="checkbox" />
+                  <span>Stream SSE</span>
+                </label>
+                <label class="checkbox-inline">
+                  <input id="diag-continue-checkbox" type="checkbox" checked />
+                  <span>多轮上下文</span>
+                </label>
+                <label class="checkbox-inline">
+                  <span>思考强度</span>
+                  <select id="diag-effort">
+                    <option value="">自动</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                    <option value="max">max</option>
+                    <option value="ultra">ultra</option>
+                  </select>
+                </label>
+                <button type="button" id="btn-diag-reset" class="btn btn-sm">新对话</button>
+                <button type="button" id="btn-diag-health" class="btn btn-sm">检查 /health</button>
+                <button type="button" id="btn-diag-models" class="btn btn-sm">拉取 /v1/models</button>
+              </div>
+              <div class="api-info" id="api-info">加载中...</div>
+            </div>
+          </div>
+
+          <div id="diag-chat-messages" class="chat-messages">
+            <div class="chat-empty">
+              <div class="chat-empty-title">开始与代理后的模型对话</div>
+              <div class="chat-empty-sub">发送消息后，如果当前模型暂无空闲终端，服务端会自动拉起智能体并切换模型；回复下方可按需展开「查看原始源码与诊断详情」。</div>
+            </div>
+          </div>
+
+          <form id="api-test-form" class="chat-composer">
+            <div class="preset-row">
+              <span class="preset-label">快捷测试:</span>
+              <button type="button" class="btn btn-sm diag-chip" data-prompt="请只回复 OK">连通测试 (只回复 OK)</button>
+              <button type="button" class="btn btn-sm diag-chip" data-prompt="What model are you using right now?">询问当前模型</button>
+              <button type="button" class="btn btn-sm diag-chip" data-prompt="请记住口令 ALPHA-42，并回复已记住">记忆测试 (记住口令 ALPHA-42)</button>
+            </div>
+            <div class="chat-input-row">
+              <textarea id="api-prompt-input" rows="2" placeholder="输入消息并按 Enter 发送（Shift+Enter 换行）..."></textarea>
+              <button type="submit" class="btn btn-primary" id="btn-send-api">发送</button>
+            </div>
+          </form>
+        </div>
+      </section>
     </main>
   </div>
 
   <dialog id="new-session-dialog" class="modal">
     <form method="dialog" id="new-session-form" class="stack-form">
-      <h3>新建 tmux Agent 会话</h3>
+      <h3>手动新建终端会话（少数调试场景）</h3>
       <label>
         <span>会话名称 *</span>
-        <input id="new-name" type="text" required placeholder="例如: agy-main" />
+        <input id="new-name" type="text" required placeholder="例如: codex-debug" />
       </label>
       <label>
         <span>Model Alias (供 /v1/chat/completions 的 model 字段匹配)</span>
@@ -89,8 +207,8 @@
         <input id="new-cwd" type="text" placeholder="/path/to/workspace" />
       </label>
       <label>
-        <span>启动命令 (可选，例如 agy / codex / claude / bash)</span>
-        <input id="new-cmd" type="text" placeholder="例如: agy" />
+        <span>启动命令 (可选，例如 codex / claude / agy / codebuddy)</span>
+        <input id="new-cmd" type="text" placeholder="例如: codex" />
       </label>
       <label>
         <span>Agent 类型</span>
@@ -110,6 +228,148 @@
       <div class="modal-actions">
         <button type="button" id="btn-cancel-modal" class="btn">取消</button>
         <button type="submit" class="btn btn-primary">创建并连接</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="model-config-dialog" class="modal modal-wide">
+    <form method="dialog" id="model-config-form" class="stack-form">
+      <h3 id="model-modal-title">配置模型映射与智能体</h3>
+      <div class="preset-row">
+        <span class="preset-label">一键套用:</span>
+        <button type="button" class="btn btn-sm preset-chip" data-preset="codex-gpt56">GPT-5.6 (Codex)</button>
+        <button type="button" class="btn btn-sm preset-chip" data-preset="claude">Claude Sonnet (Claude Code)</button>
+        <button type="button" class="btn btn-sm preset-chip" data-preset="codebuddy">混元 Flash (CodeBuddy)</button>
+        <button type="button" class="btn btn-sm preset-chip" data-preset="agy">Gemini 3.8 (AGY)</button>
+      </div>
+
+      <div id="model-flow-preview" class="flow-preview">
+        客户端请求 [模型名] ➔ 上游LLM · 智能体 ➔ 切换指令
+      </div>
+
+      <div class="form-section">
+        <div class="section-title">① 给外部 / 下游用的名字（客户端怎么叫它）</div>
+        <label>
+          <span>对外模型名（API 请求里填的 model）*</span>
+          <input id="model-id" type="text" required placeholder="例如: gpt-5.6" />
+        </label>
+        <label>
+          <span>额外映射别名（可选，逗号分隔，效果等同 sub2api 模型映射）</span>
+          <input id="model-aliases" type="text" placeholder="例如: gpt-5.6-pro, gpt-4o" />
+        </label>
+        <div id="model-aliases-preview" class="alias-tags"></div>
+      </div>
+
+      <div class="form-section">
+        <div class="section-title">② 上游 LLM 类型与本地智能体（背后谁来干活）</div>
+        <div class="grid-2">
+          <label>
+            <span>上游 LLM 类型</span>
+            <select id="model-upstream-provider">
+              <option value="openai">OpenAI (GPT)</option>
+              <option value="anthropic">Anthropic (Claude)</option>
+              <option value="gemini">Google (Gemini)</option>
+              <option value="codebuddy">CodeBuddy / 混元</option>
+              <option value="custom">其他 / 自定义</option>
+            </select>
+          </label>
+          <label>
+            <span>本地智能体平台 *</span>
+            <select id="model-agent-kind">
+              <option value="codex">Codex CLI</option>
+              <option value="claude">Claude Code</option>
+              <option value="codebuddy">CodeBuddy</option>
+              <option value="agy">AGY (Gemini CLI)</option>
+              <option value="auto">Auto (自动探测)</option>
+              <option value="generic">Generic / Shell</option>
+            </select>
+          </label>
+        </div>
+        <label>
+          <span>终端启动命令（无空闲终端时自动拉起）*</span>
+          <input id="model-launch-cmd" type="text" required placeholder="例如: codex" />
+        </label>
+      </div>
+
+      <div class="form-section">
+        <div class="section-title">③ 上游实际模型与切换指令（终端里切到哪个模型）</div>
+        <div class="grid-2">
+          <label>
+            <span>上游实际模型名</span>
+            <input id="model-upstream" type="text" placeholder="例如: gpt-5.6-sol" />
+          </label>
+          <label>
+            <span>切换模型指令</span>
+            <input id="model-switch-cmd" type="text" placeholder="例如: /model gpt-5.6-sol" />
+          </label>
+        </div>
+        <span class="field-hint">填完「上游实际模型名」会自动生成 /model xxx；如平台指令不同可直接修改右侧。</span>
+      </div>
+
+      <details class="advanced-box">
+        <summary>高级会话参数（工作目录 / 并发数 / 超时回收）</summary>
+        <div class="stack-form advanced-inner">
+          <label>
+            <span>工作目录 (cwd)</span>
+            <input id="model-cwd" type="text" placeholder="/path/to/workspace" />
+          </label>
+          <div class="grid-3">
+            <label>
+              <span>最大并发会话</span>
+              <input id="model-max-sessions" type="number" min="1" value="4" />
+            </label>
+            <label>
+              <span>空闲回收(秒)</span>
+              <input id="model-idle-ttl" type="number" min="30" value="1800" />
+            </label>
+            <label>
+              <span>启动等待(ms)</span>
+              <input id="model-startup-settle" type="number" min="0" value="1200" />
+            </label>
+          </div>
+          <label class="checkbox-inline">
+            <input id="model-use-markers" type="checkbox" />
+            <span>启用响应标记包裹 (use_markers)</span>
+          </label>
+        </div>
+      </details>
+
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-model-modal" class="btn">取消</button>
+        <button type="submit" class="btn btn-primary" id="btn-save-model">保存配置</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="api-key-dialog" class="modal">
+    <form method="dialog" id="api-key-form" class="stack-form">
+      <h3 id="key-modal-title">新增 API Key</h3>
+      <label>
+        <span>名称 *</span>
+        <input id="new-key-name" type="text" required placeholder="例如: cursor / demo / sub2api" />
+      </label>
+      <label>
+        <span>API Key（留空或点随机生成）</span>
+        <div class="key-select-row">
+          <input id="new-key-value" type="text" placeholder="例如: gp-demo-key 或留空自动生成" autocomplete="off" />
+          <button type="button" id="btn-gen-random-key" class="btn btn-sm">随机生成</button>
+        </div>
+      </label>
+      <label class="checkbox-inline">
+        <input id="new-key-allow-all" type="checkbox" checked />
+        <span>允许访问全部模型 (*)</span>
+      </label>
+      <div id="new-key-models-scope" class="form-section hidden">
+        <div class="section-title">勾选允许该 Key 访问的模型</div>
+        <div id="new-key-model-checks" class="key-model-checks"></div>
+        <label>
+          <span>额外自定义模型名（可选，逗号分隔）</span>
+          <input id="new-key-models" type="text" placeholder="例如: gpt-5.6, codebuddy-hy4flash-free" />
+        </label>
+      </div>
+      <div class="modal-actions">
+        <button type="button" id="btn-cancel-key-modal" class="btn">取消</button>
+        <button type="submit" class="btn btn-primary">保存 Key</button>
       </div>
     </form>
   </dialog>

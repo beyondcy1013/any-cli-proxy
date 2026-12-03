@@ -12,7 +12,7 @@ use std::{
 };
 
 use eframe::egui;
-use gemini_proxy::{
+use any_cli_proxy::{
     config::AppConfig,
     local_browser_url, open_in_browser, run_server_with_state,
     terminal::{
@@ -34,7 +34,7 @@ struct ApiTestResult {
     body: String,
 }
 
-struct GeminiProxyApp {
+struct AnyCliProxyApp {
     config: Arc<AppConfig>,
     manager: Arc<TerminalManager>,
     listen_addr: SocketAddr,
@@ -60,7 +60,7 @@ struct GeminiProxyApp {
     test_tx: Sender<ApiTestResult>,
 }
 
-impl GeminiProxyApp {
+impl AnyCliProxyApp {
     fn new(
         cc: &eframe::CreationContext<'_>,
         config: Arc<AppConfig>,
@@ -75,7 +75,7 @@ impl GeminiProxyApp {
             .first()
             .map(|m| m.id.clone())
             .or_else(|| sessions.first().map(|s| s.model_alias.clone()))
-            .unwrap_or_else(|| "gemini-proxy-agent".to_string());
+            .unwrap_or_else(|| "any-cli-proxy-agent".to_string());
         let (test_tx, test_rx) = mpsc::channel();
         let default_cwd = std::env::current_dir()
             .unwrap_or_else(|_| PathBuf::from("."))
@@ -154,7 +154,7 @@ impl GeminiProxyApp {
     }
 }
 
-impl eframe::App for GeminiProxyApp {
+impl eframe::App for AnyCliProxyApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         while let Ok(res) = self.test_rx.try_recv() {
             self.test_in_flight = false;
@@ -172,7 +172,7 @@ impl eframe::App for GeminiProxyApp {
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.heading("geminiProxy");
+                ui.heading("Any CLI Proxy");
                 ui.separator();
                 let url = local_browser_url(self.listen_addr);
                 ui.label(format!("API/Web: {url}"));
@@ -230,7 +230,8 @@ impl eframe::App for GeminiProxyApp {
                                 .map(|m| format!(" · active={m}"))
                                 .unwrap_or_default();
                             let title = format!(
-                                "{} [{}]\nmodel={} · {}{} · turns={}",
+                                "#{} {} [{}]\nmodel={} · {}{} · turns={}",
+                                s.index,
                                 s.name,
                                 state_tag,
                                 s.model_alias,
@@ -263,7 +264,7 @@ impl eframe::App for GeminiProxyApp {
                     });
 
                 ui.add_space(6.0);
-                egui::CollapsingHeader::new("+ 新建终端会话")
+                egui::CollapsingHeader::new("手动新建终端会话（正常随请求自动创建）")
                     .default_open(true)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
@@ -356,7 +357,25 @@ impl eframe::App for GeminiProxyApp {
                 ui.add_space(6.0);
                 egui::CollapsingHeader::new("模型目录 (自动拉起)").show(ui, |ui| {
                     for m in self.config.list_models() {
-                        ui.label(format!("• {} → {}", m.id, m.launch_command));
+                        let provider_note = m
+                            .upstream_provider
+                            .as_deref()
+                            .map(|p| format!("{p}/"))
+                            .unwrap_or_default();
+                        let alias_note = if m.aliases.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" (+{})", m.aliases.join(", "))
+                        };
+                        let switch_note = m
+                            .switch_model_command
+                            .as_deref()
+                            .map(|cmd| format!(" · {cmd}"))
+                            .unwrap_or_default();
+                        ui.label(format!(
+                            "• {}{} [{}{:?}] → {}{}",
+                            m.id, alias_note, provider_note, m.agent_kind, m.launch_command, switch_note
+                        ));
                     }
                 });
             });
@@ -364,7 +383,7 @@ impl eframe::App for GeminiProxyApp {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.selectable_value(&mut self.active_tab, MainTab::Terminal, "实时终端");
-                ui.selectable_value(&mut self.active_tab, MainTab::ApiTest, "API 代理测试");
+                ui.selectable_value(&mut self.active_tab, MainTab::ApiTest, "诊断测试");
             });
             ui.separator();
 
@@ -506,7 +525,10 @@ fn run_loopback_chat_completion(
     let status_line = head.lines().next().unwrap_or("").to_string();
     let interesting_headers: Vec<&str> = head
         .lines()
-        .filter(|l| l.to_ascii_lowercase().starts_with("x-gemini-proxy"))
+        .filter(|l| {
+            let low = l.to_ascii_lowercase();
+            low.starts_with("x-any-cli-proxy") || low.starts_with("x-gemini-proxy")
+        })
         .collect();
     let pretty_body = serde_json::from_str::<serde_json::Value>(resp_body)
         .and_then(|v| serde_json::to_string_pretty(&v))
@@ -556,7 +578,7 @@ fn main() -> eframe::Result<()> {
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,tower_http=warn"));
     let _ = tracing_subscriber::fmt().with_env_filter(env_filter).try_init();
 
-    let config = Arc::new(AppConfig::load().expect("failed to load geminiProxy config"));
+    let config = Arc::new(AppConfig::load().expect("failed to load any-cli-proxy config"));
     let manager = TerminalManager::new(&config.data_dir).expect("failed to init TerminalManager");
 
     let (addr_tx, addr_rx) = mpsc::channel::<Result<SocketAddr, String>>();
@@ -564,7 +586,7 @@ fn main() -> eframe::Result<()> {
     let server_manager = manager.clone();
 
     std::thread::Builder::new()
-        .name("gemini-proxy-server".into())
+        .name("any-cli-proxy-server".into())
         .spawn(move || {
             let rt = tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
@@ -606,10 +628,10 @@ fn main() -> eframe::Result<()> {
     };
 
     eframe::run_native(
-        "geminiProxy — Desktop & Web Terminal LLM Proxy",
+        "Any CLI Proxy — Desktop & Web Terminal LLM Proxy",
         options,
         Box::new(move |cc| {
-            Ok(Box::new(GeminiProxyApp::new(
+            Ok(Box::new(AnyCliProxyApp::new(
                 cc,
                 config,
                 manager,

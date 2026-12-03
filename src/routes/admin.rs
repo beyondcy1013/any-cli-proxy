@@ -26,7 +26,7 @@ const XTERM_CSS: &str = include_str!("../../static/vendor/xterm.css");
 const XTERM_ADDON_FIT_JS: &str = include_str!("../../static/vendor/xterm-addon-fit.js");
 
 pub async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true, "service": "gemini-proxy" }))
+    Json(serde_json::json!({ "ok": true, "service": "any-cli-proxy" }))
 }
 
 pub async fn index_html() -> Html<&'static str> {
@@ -63,6 +63,8 @@ fn asset_response(content_type: &'static str, body: &'static str) -> Response {
 pub async fn get_info(State(state): State<AppState>) -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "listen_addr": state.config.listen_addr.to_string(),
+        "terminal_api_listen_addr": state.config.terminal_api_listen_addr.map(|a| a.to_string()),
+        "terminal_api_require_auth": state.config.terminal_api_require_auth,
         "api_key_masked": state.config.primary_api_key_masked(),
         "api_key_count": state.config.api_key_count(),
         "api_keys": state.config.api_key_summaries(),
@@ -110,6 +112,10 @@ pub async fn delete_model_catalog(
     }
 }
 
+pub async fn list_api_keys(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "keys": state.config.list_api_keys() }))
+}
+
 pub async fn upsert_api_key(
     State(state): State<AppState>,
     Json(policy): Json<ApiKeyPolicy>,
@@ -118,9 +124,30 @@ pub async fn upsert_api_key(
         Ok(saved) => Json(serde_json::json!({
             "id": saved.id,
             "name": saved.name,
+            "key": saved.key,
+            "key_masked": crate::config::mask_key(&saved.key),
             "allowed_models": saved.allowed_models,
         }))
         .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": format!("{err:#}") })),
+        )
+            .into_response(),
+    }
+}
+
+pub async fn delete_api_key(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Response {
+    match state.config.delete_api_key_policy(&id) {
+        Ok(true) => Json(serde_json::json!({ "deleted": true, "id": id })).into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "api key not found" })),
+        )
+            .into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({ "error": format!("{err:#}") })),
@@ -149,25 +176,31 @@ pub struct CreateSessionBody {
     pub use_markers: bool,
 }
 
+impl CreateSessionBody {
+    pub fn into_params(self) -> CreateSessionParams {
+        CreateSessionParams {
+            name: self.name,
+            model_alias: self.model_alias,
+            cwd: self
+                .cwd
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            startup_command: self.startup_command,
+            agent_kind: self.agent_kind,
+            use_markers: self.use_markers,
+            owner_key_id: None,
+            managed: false,
+            explicit_conversation_id: None,
+        }
+    }
+}
+
 pub async fn create_session(
     State(state): State<AppState>,
     Json(body): Json<CreateSessionBody>,
 ) -> Response {
-    let params = CreateSessionParams {
-        name: body.name,
-        model_alias: body.model_alias,
-        cwd: body
-            .cwd
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .map(PathBuf::from),
-        startup_command: body.startup_command,
-        agent_kind: body.agent_kind,
-        use_markers: body.use_markers,
-        owner_key_id: None,
-        managed: false,
-        explicit_conversation_id: None,
-    };
+    let params = body.into_params();
 
     let manager = state.terminal_manager.clone();
     match tokio::task::spawn_blocking(move || manager.create_session(params)).await {
@@ -197,10 +230,14 @@ pub async fn delete_session(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Response {
+    let session = match state.terminal_manager.resolve_session(&id) {
+        Ok(s) => s,
+        Err(err) => return super::terminal_api::resolve_error_response(err),
+    };
     let manager = state.terminal_manager.clone();
-    let sid = id.clone();
+    let sid = session.id.clone();
     match tokio::task::spawn_blocking(move || manager.delete_session(&sid)).await {
-        Ok(Ok(true)) => Json(serde_json::json!({ "deleted": true, "id": id })).into_response(),
+        Ok(Ok(true)) => Json(serde_json::json!({ "deleted": true, "id": session.id })).into_response(),
         Ok(Ok(false)) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": "session not found" })),
@@ -235,12 +272,9 @@ pub async fn send_session_input(
     Path(id): Path<String>,
     Json(body): Json<SendInputBody>,
 ) -> Response {
-    let Some(session) = state.terminal_manager.get_session(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "session not found" })),
-        )
-            .into_response();
+    let session = match state.terminal_manager.resolve_session(&id) {
+        Ok(s) => s,
+        Err(err) => return super::terminal_api::resolve_error_response(err),
     };
 
     let text = body.text;
@@ -276,17 +310,17 @@ pub async fn get_session_snapshot(
     Path(id): Path<String>,
     Query(query): Query<SnapshotQuery>,
 ) -> Response {
-    let Some(session) = state.terminal_manager.get_session(&id) else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(serde_json::json!({ "error": "session not found" })),
-        )
-            .into_response();
+    let session = match state.terminal_manager.resolve_session(&id) {
+        Ok(s) => s,
+        Err(err) => return super::terminal_api::resolve_error_response(err),
     };
+    let resolved_id = session.id.clone();
 
     let lines = query.lines.clamp(20, 5000);
     match tokio::task::spawn_blocking(move || capture_session_plain(&session, lines)).await {
-        Ok(Ok(text)) => Json(serde_json::json!({ "session_id": id, "text": text })).into_response(),
+        Ok(Ok(text)) => {
+            Json(serde_json::json!({ "session_id": resolved_id, "text": text })).into_response()
+        }
         Ok(Err(err)) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(serde_json::json!({ "error": format!("{err:#}") })),

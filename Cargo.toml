@@ -1,11 +1,11 @@
 [package]
-name = "gemini-proxy"
-version = "0.1.0"
+name = "any-cli-proxy"
+version = "0.2.0"
 edition = "2024"
-description = "Turn any CLI AI agent (Gemini CLI, Claude Code, Codex, CodeBuddy) in tmux/ConPTY into an OpenAI-compatible LLM API with Web UI and Native Desktop GUI"
+description = "Turn any CLI AI agent (Codex CLI, Claude Code, Gemini CLI, CodeBuddy) in tmux/ConPTY into an OpenAI-compatible LLM API & terminal message gateway with Web UI and Native Desktop GUI"
 license = "MIT"
-repository = "https://github.com/beyondcy1013/geminiProxy"
-homepage = "https://github.com/beyondcy1013/geminiProxy"
+repository = "https://github.com/beyondcy1013/any-cli-proxy"
+homepage = "https://github.com/beyondcy1013/any-cli-proxy"
 keywords = ["openai", "llm", "proxy", "tmux", "agent"]
 categories = ["command-line-utilities", "web-programming::http-server"]
 
@@ -14,15 +14,15 @@ default = []
 gui = ["dep:eframe"]
 
 [lib]
-name = "gemini_proxy"
+name = "any_cli_proxy"
 path = "src/lib.rs"
 
 [[bin]]
-name = "gemini-proxy"
+name = "any-cli-proxy"
 path = "src/main.rs"
 
 [[bin]]
-name = "gemini-proxy-gui"
+name = "any-cli-proxy-gui"
 path = "src/gui_main.rs"
 required-features = ["gui"]
 

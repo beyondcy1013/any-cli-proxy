@@ -6,3 +6,5 @@ dist/
 AGENTS.md
 deploy/gemini-proxy.service
 scripts/deploy-gemini-proxy.sh
+npm/vendor/
+npm/node_modules/

@@ -2,7 +2,10 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex, RwLock},
+    sync::{
+        Arc, Mutex as StdMutex, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -27,6 +30,7 @@ use super::{
 
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionView {
+    pub index: u64,
     pub id: String,
     pub name: String,
     pub model_alias: String,
@@ -39,10 +43,35 @@ pub struct SessionView {
     pub owner_key_id: Option<String>,
     pub managed: bool,
     pub turn_count: usize,
+    pub output_seq: u64,
     pub alive: bool,
     pub busy: bool,
     pub created_at: u64,
     pub last_used_at: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SessionRef {
+    pub index: u64,
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub enum ResolveSessionError {
+    NotFound(String),
+    Ambiguous {
+        query: String,
+        matches: Vec<SessionRef>,
+    },
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct TerminalSelector {
+    pub index: Option<u64>,
+    pub id: Option<String>,
+    pub name: Option<String>,
+    pub target: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -91,6 +120,7 @@ pub enum AcquireError {
 pub struct TerminalManager {
     sessions_file: PathBuf,
     sessions: RwLock<HashMap<String, Arc<TerminalSession>>>,
+    next_index: AtomicU64,
     launch_lock: StdMutex<()>,
 }
 
@@ -101,6 +131,7 @@ impl TerminalManager {
         let manager = Arc::new(Self {
             sessions_file,
             sessions: RwLock::new(HashMap::new()),
+            next_index: AtomicU64::new(1),
             launch_lock: StdMutex::new(()),
         });
         manager.restore_persisted_sessions();
@@ -119,20 +150,29 @@ impl TerminalManager {
         let Ok(raw) = fs::read_to_string(&self.sessions_file) else {
             return;
         };
-        let Ok(stored) = serde_json::from_str::<Vec<StoredSessionMeta>>(&raw) else {
+        let Ok(mut stored) = serde_json::from_str::<Vec<StoredSessionMeta>>(&raw) else {
             warn!("failed to parse {}", self.sessions_file.display());
             return;
         };
 
+        stored.sort_by_key(|m| m.created_at);
+        let mut max_index = stored.iter().map(|m| m.index).max().unwrap_or(0);
+
         let mut restored = HashMap::new();
-        for meta in stored {
+        for mut meta in stored {
             if !tmux_session_exists(&meta.id) {
                 warn!(session_id = %meta.id, "tmux session no longer exists on disk, skipping restore");
                 continue;
             }
+            if meta.index == 0 {
+                max_index += 1;
+                meta.index = max_index;
+            } else if meta.index > max_index {
+                max_index = meta.index;
+            }
             match TerminalSession::attach(meta.clone()) {
                 Ok(session) => {
-                    info!(session_id = %session.id, model = %session.model_alias, "restored tmux session");
+                    info!(session_id = %session.id, index = session.index, model = %session.model_alias, "restored tmux session");
                     restored.insert(session.id.clone(), session);
                 }
                 Err(err) => {
@@ -140,6 +180,8 @@ impl TerminalManager {
                 }
             }
         }
+
+        self.next_index.store(max_index + 1, Ordering::Release);
 
         if let Ok(mut guard) = self.sessions.write() {
             *guard = restored;
@@ -154,7 +196,7 @@ impl TerminalManager {
             .map(|guard| {
                 let mut list: Vec<StoredSessionMeta> =
                     guard.values().map(|s| s.to_meta()).collect();
-                list.sort_by_key(|m| m.created_at);
+                list.sort_by_key(|m| (m.index, m.created_at));
                 list
             })
             .unwrap_or_default();
@@ -166,6 +208,7 @@ impl TerminalManager {
 
     pub fn create_session(&self, params: CreateSessionParams) -> Result<Arc<TerminalSession>> {
         let id = generate_session_id();
+        let index = self.next_index.fetch_add(1, Ordering::AcqRel);
         let name = params.name.trim();
         anyhow::ensure!(!name.is_empty(), "session name must not be empty");
 
@@ -189,6 +232,7 @@ impl TerminalManager {
 
         let now = now_millis();
         let meta = StoredSessionMeta {
+            index,
             id: id.clone(),
             name: name.to_string(),
             model_alias,
@@ -232,38 +276,93 @@ impl TerminalManager {
             .read()
             .map(|guard| guard.values().cloned().collect())
             .unwrap_or_default();
-        list.sort_by_key(|s| s.created_at);
+        list.sort_by_key(|s| (s.index, s.created_at));
         list
+    }
+
+    pub fn build_session_view(s: &TerminalSession) -> SessionView {
+        let detected: DetectedAgent = detect_running_agent_for_session(s);
+        let detected_model = capture_session_plain(s, 60)
+            .ok()
+            .and_then(|pane| detect_active_model_from_pane(&pane, detected));
+        SessionView {
+            index: s.index,
+            id: s.id.clone(),
+            name: s.name(),
+            model_alias: s.model_alias.clone(),
+            cwd: s.cwd.clone(),
+            startup_command: s.startup_command.clone(),
+            agent_kind: s.agent_kind,
+            detected_agent: detected.label().to_string(),
+            detected_model,
+            use_markers: s.use_markers,
+            owner_key_id: s.owner_key_id.clone(),
+            managed: s.managed,
+            turn_count: s.turn_count(),
+            output_seq: s.current_output_seq(),
+            alive: s.is_alive() && tmux_session_exists(&s.id),
+            busy: s.is_busy(),
+            created_at: s.created_at,
+            last_used_at: s.last_used_at_ms(),
+        }
     }
 
     pub fn list_session_views(&self) -> Vec<SessionView> {
         self.list_sessions()
             .into_iter()
-            .map(|s| {
-                let detected: DetectedAgent = detect_running_agent_for_session(&s);
-                let detected_model = capture_session_plain(&s, 60)
-                    .ok()
-                    .and_then(|pane| detect_active_model_from_pane(&pane, detected));
-                SessionView {
-                    id: s.id.clone(),
-                    name: s.name.clone(),
-                    model_alias: s.model_alias.clone(),
-                    cwd: s.cwd.clone(),
-                    startup_command: s.startup_command.clone(),
-                    agent_kind: s.agent_kind,
-                    detected_agent: detected.label().to_string(),
-                    detected_model,
-                    use_markers: s.use_markers,
-                    owner_key_id: s.owner_key_id.clone(),
-                    managed: s.managed,
-                    turn_count: s.turn_count(),
-                    alive: s.is_alive() && tmux_session_exists(&s.id),
-                    busy: s.is_busy(),
-                    created_at: s.created_at,
-                    last_used_at: s.last_used_at_ms(),
-                }
-            })
+            .map(|s| Self::build_session_view(&s))
             .collect()
+    }
+
+    pub fn resolve_session(
+        &self,
+        target: &str,
+    ) -> std::result::Result<Arc<TerminalSession>, ResolveSessionError> {
+        let sessions = self.list_sessions();
+        let refs: Vec<SessionRef> = sessions
+            .iter()
+            .map(|s| SessionRef {
+                index: s.index,
+                id: s.id.clone(),
+                name: s.name(),
+            })
+            .collect();
+        let idx = resolve_target_in_refs(&refs, target)?;
+        Ok(sessions[idx].clone())
+    }
+
+    pub fn resolve_session_by_selector(
+        &self,
+        sel: &TerminalSelector,
+    ) -> std::result::Result<Arc<TerminalSession>, ResolveSessionError> {
+        let sessions = self.list_sessions();
+        let refs: Vec<SessionRef> = sessions
+            .iter()
+            .map(|s| SessionRef {
+                index: s.index,
+                id: s.id.clone(),
+                name: s.name(),
+            })
+            .collect();
+        let idx = resolve_selector_in_refs(&refs, sel)?;
+        Ok(sessions[idx].clone())
+    }
+
+    pub fn rename_session(
+        &self,
+        target: &str,
+        new_name: &str,
+    ) -> std::result::Result<Arc<TerminalSession>, ResolveSessionError> {
+        let trimmed = new_name.trim();
+        if trimmed.is_empty() {
+            return Err(ResolveSessionError::NotFound(
+                "new session name must not be empty".to_string(),
+            ));
+        }
+        let session = self.resolve_session(target)?;
+        session.set_name(trimmed.to_string());
+        let _ = self.persist_sessions();
+        Ok(session)
     }
 
     pub fn delete_session(&self, id: &str) -> Result<bool> {
@@ -303,7 +402,7 @@ impl TerminalManager {
             ))
         })?;
 
-        if !auth_key.can_access_model(&target_model) {
+        if !auth_key.can_access_model(&target_model) && !auth_key.can_access_model(requested_model) {
             return Err(AcquireError::Forbidden(format!(
                 "API key '{}' is not permitted to access model '{}'",
                 auth_key.name, target_model
@@ -530,7 +629,7 @@ fn wait_for_agent_startup(
     ) || ["codebuddy", "cbc", "agy", "codex", "claude"]
         .iter()
         .any(|kw| lower_cmd.contains(kw));
-    let deadline = Instant::now() + Duration::from_secs(if expects_tui { 12 } else { 5 });
+    let deadline = Instant::now() + Duration::from_secs(if expects_tui { 45 } else { 5 });
     let mut last_fp = 0u64;
     let mut stable_ticks = 0u8;
     let cmd_first_token = launch_command.split_whitespace().next().unwrap_or("");
@@ -556,11 +655,19 @@ fn wait_for_agent_startup(
         } else {
             !non_empty_lines.is_empty()
         };
-        let tui_ready = !expects_tui
-            || pane.contains("← for agents")
-            || pane.contains("? for shortcuts")
-            || pane.contains("Context ")
-            || detect_active_model_from_pane(&pane, DetectedAgent::Generic).is_some();
+        let is_codex = agent_kind == AgentKind::Codex || lower_cmd.contains("codex");
+        let tui_ready = if !expects_tui {
+            true
+        } else if is_codex {
+            pane.contains('›')
+                && (pane.contains("Context ") || pane.contains("? for shortcuts"))
+                && !pane.contains(" default · Context")
+        } else {
+            pane.contains("← for agents")
+                || pane.contains("? for shortcuts")
+                || pane.contains("Context ")
+                || detect_active_model_from_pane(&pane, DetectedAgent::Generic).is_some()
+        };
         let fp = pane_fingerprint(&pane);
         let working = pane_has_working_indicator(&pane);
         if saw_output_after_cmd && tui_ready && fp == last_fp && !working {
@@ -587,7 +694,7 @@ fn resolve_target_model_name(
     let target = requested_model.trim();
     if let Some(s) = sessions
         .iter()
-        .find(|s| s.model_alias == target || s.name == target || s.id == target)
+        .find(|s| s.model_alias == target || s.name() == target || s.id == target)
     {
         return Some(s.model_alias.clone());
     }
@@ -652,6 +759,103 @@ fn find_matching_continuation_session(
         .cloned()
 }
 
+fn resolve_name_in_refs(
+    refs: &[SessionRef],
+    name: &str,
+) -> std::result::Result<usize, ResolveSessionError> {
+    let exact: Vec<usize> = refs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.name == name)
+        .map(|(i, _)| i)
+        .collect();
+    if exact.len() == 1 {
+        return Ok(exact[0]);
+    }
+    if exact.len() > 1 {
+        return Err(ResolveSessionError::Ambiguous {
+            query: name.to_string(),
+            matches: exact.into_iter().map(|i| refs[i].clone()).collect(),
+        });
+    }
+
+    let ci: Vec<usize> = refs
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.name.eq_ignore_ascii_case(name))
+        .map(|(i, _)| i)
+        .collect();
+    if ci.len() == 1 {
+        return Ok(ci[0]);
+    }
+    if ci.len() > 1 {
+        return Err(ResolveSessionError::Ambiguous {
+            query: name.to_string(),
+            matches: ci.into_iter().map(|i| refs[i].clone()).collect(),
+        });
+    }
+
+    Err(ResolveSessionError::NotFound(format!(
+        "terminal '{name}' not found"
+    )))
+}
+
+fn parse_index_query(target: &str) -> Option<u64> {
+    let raw = target.strip_prefix('#').unwrap_or(target);
+    if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse::<u64>().ok().filter(|&n| n >= 1)
+}
+
+pub fn resolve_target_in_refs(
+    refs: &[SessionRef],
+    target: &str,
+) -> std::result::Result<usize, ResolveSessionError> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return Err(ResolveSessionError::NotFound(
+            "terminal identifier must not be empty".to_string(),
+        ));
+    }
+    if let Some(idx) = parse_index_query(trimmed) {
+        if let Some(pos) = refs.iter().position(|r| r.index == idx) {
+            return Ok(pos);
+        }
+    }
+    if let Some(pos) = refs.iter().position(|r| r.id == trimmed) {
+        return Ok(pos);
+    }
+    resolve_name_in_refs(refs, trimmed)
+}
+
+pub fn resolve_selector_in_refs(
+    refs: &[SessionRef],
+    sel: &TerminalSelector,
+) -> std::result::Result<usize, ResolveSessionError> {
+    if let Some(idx) = sel.index {
+        return refs
+            .iter()
+            .position(|r| r.index == idx)
+            .ok_or_else(|| ResolveSessionError::NotFound(format!("terminal index #{idx} not found")));
+    }
+    if let Some(id) = sel.id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return refs
+            .iter()
+            .position(|r| r.id == id)
+            .ok_or_else(|| ResolveSessionError::NotFound(format!("terminal id '{id}' not found")));
+    }
+    if let Some(name) = sel.name.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_name_in_refs(refs, name);
+    }
+    if let Some(target) = sel.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_target_in_refs(refs, target);
+    }
+    Err(ResolveSessionError::NotFound(
+        "missing terminal identifier: provide index, name, id, or target".to_string(),
+    ))
+}
+
 fn generate_session_id() -> String {
     let mut bytes = [0u8; 4];
     rand::thread_rng().fill_bytes(&mut bytes);
@@ -696,5 +900,53 @@ mod tests {
         let h3 = canonical_messages_hash(&[msg("USER", " a "), msg("assistant", "b")]);
         assert_ne!(h1, h2);
         assert_eq!(h1, h3);
+    }
+
+    #[test]
+    fn resolves_terminal_by_index_hash_index_id_and_name() {
+        let refs = vec![
+            SessionRef {
+                index: 1,
+                id: "s11111111".into(),
+                name: "CoderAlpha".into(),
+            },
+            SessionRef {
+                index: 2,
+                id: "s22222222".into(),
+                name: "Reviewer".into(),
+            },
+            SessionRef {
+                index: 3,
+                id: "s33333333".into(),
+                name: "CoderAlpha".into(),
+            },
+        ];
+
+        assert_eq!(resolve_target_in_refs(&refs, "1").unwrap(), 0);
+        assert_eq!(resolve_target_in_refs(&refs, "#2").unwrap(), 1);
+        assert_eq!(resolve_target_in_refs(&refs, "s22222222").unwrap(), 1);
+        assert_eq!(resolve_target_in_refs(&refs, "reviewer").unwrap(), 1);
+
+        match resolve_target_in_refs(&refs, "CoderAlpha") {
+            Err(ResolveSessionError::Ambiguous { matches, .. }) => assert_eq!(matches.len(), 2),
+            other => panic!("expected Ambiguous, got {other:?}"),
+        }
+
+        assert!(matches!(
+            resolve_target_in_refs(&refs, "99"),
+            Err(ResolveSessionError::NotFound(_))
+        ));
+
+        let by_idx = TerminalSelector {
+            index: Some(3),
+            ..Default::default()
+        };
+        assert_eq!(resolve_selector_in_refs(&refs, &by_idx).unwrap(), 2);
+
+        let by_name = TerminalSelector {
+            name: Some("REVIEWER".into()),
+            ..Default::default()
+        };
+        assert_eq!(resolve_selector_in_refs(&refs, &by_name).unwrap(), 1);
     }
 }

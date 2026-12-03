@@ -1,0 +1,48 @@
+{
+  "name": "any-cli-proxy",
+  "version": "0.2.0",
+  "description": "Turn any CLI AI agent (Codex CLI, Claude Code, CodeBuddy, Gemini CLI) in tmux/ConPTY into an OpenAI-compatible LLM API & terminal message gateway",
+  "license": "MIT",
+  "homepage": "https://github.com/beyondcy1013/any-cli-proxy",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/beyondcy1013/any-cli-proxy.git"
+  },
+  "bugs": {
+    "url": "https://github.com/beyondcy1013/any-cli-proxy/issues"
+  },
+  "keywords": [
+    "openai",
+    "llm",
+    "proxy",
+    "codex",
+    "claude-code",
+    "codebuddy",
+    "gemini",
+    "tmux",
+    "conpty",
+    "cli-agent"
+  ],
+  "bin": {
+    "any-cli-proxy": "./bin/any-cli-proxy.js",
+    "any-cli-proxy-gui": "./bin/any-cli-proxy-gui.js"
+  },
+  "scripts": {
+    "postinstall": "node ./install.js"
+  },
+  "files": [
+    "bin/",
+    "install.js",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "os": [
+    "linux",
+    "win32"
+  ],
+  "cpu": [
+    "x64"
+  ]
+}

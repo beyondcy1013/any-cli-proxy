@@ -37,8 +37,9 @@ pub async fn handle_terminal_socket(socket: WebSocket, session: Arc<TerminalSess
 
     let connected_msg = serde_json::json!({
         "type": "connected",
+        "index": session.index,
         "session_id": session.id,
-        "name": session.name,
+        "name": session.name(),
         "model_alias": session.model_alias,
     });
     if sender
